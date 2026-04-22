@@ -194,9 +194,11 @@ bool    handshakeDone  = false;
 
 // Frame assembly buffer: collects 3 chunks per frame
 uint8_t incomingRgb[NUM_LEDS * 3];
-uint8_t lastFrameId    = 255;
-uint8_t chunksGot      = 0;
-volatile bool frameReady = false;   // volatile: written by WiFi task, read by loop()
+uint8_t  lastFrameId = 255;
+uint8_t  chunksGot   = 0;         // bitmask: bit0=chunk0, bit1=chunk1, bit2=chunk2
+volatile bool frameReady = false; // volatile: written by WiFi task, read by loop()
+bool pendingSync = false;         // schedule syncSettingsToCAM() from loop(), not callback
+
 // ----------------------------------------------------------------
 //  WiFi WATCHDOG
 // ----------------------------------------------------------------
@@ -677,9 +679,7 @@ void sendROIToCAM(float x0, float y0, float x1, float y1) {
   esp_now_send(nodeAMac, pkt, 10);
 }
 
-// Push all current settings to Node A (called after handshake)
-bool pendingSync = false;   // flag: do sync from loop(), not from callback
-
+// Push all current settings to Node A — call from loop() only, never from callback
 void syncSettingsToCAM() {
   sendCommandToCAM(CMD_EXPOSURE,   exposureVal);
   sendCommandToCAM(CMD_SATURATION, sliderSat);
@@ -714,7 +714,7 @@ void onDataRecv(const esp_now_recv_info_t* info, const uint8_t* data, int len) {
     uint8_t ack[1] = {PKT_MAC_ACK};
     esp_now_send(nodeAMac, ack, 1);
     handshakeDone = true;
-    pendingSync   = true;   // schedule sync from loop() — never call delay() in a callback
+    pendingSync   = true;  // sync from loop() — delay() inside callback crashes ESP32
     Serial.printf("[ESPNOW] Node A found: %02X:%02X:%02X:%02X:%02X:%02X\n",
       nodeAMac[0],nodeAMac[1],nodeAMac[2],nodeAMac[3],nodeAMac[4],nodeAMac[5]);
     return;
@@ -1199,7 +1199,7 @@ void handleMode() {
   if (appMode==MODE_OFF)   { fill_solid(leds,NUM_LEDS,CRGB::Black); FastLED.show(); }
   if (appMode==MODE_SOLID) { fill_solid(leds,NUM_LEDS,solidColor);  FastLED.show(); }
   resetFxState();
-  // Reset frame assembly state so ambilight starts clean on mode switch
+  // Reset frame assembly so ambilight starts clean on every mode switch
   frameReady  = false;
   chunksGot   = 0;
   lastFrameId = 255;
@@ -1659,10 +1659,10 @@ void loop() {
 
   ArduinoOTA.handle();
 
-  // Sync settings to CAM from main loop — safe to call delay() here unlike in callback
+  // Sync settings to Node A from main loop (safe) after handshake
   if (pendingSync) {
     pendingSync = false;
-    delay(100);             // brief pause so Node A's ESP-NOW stack is ready to receive
+    delay(200);  // give Node A's ESP-NOW stack time to settle after ACK
     syncSettingsToCAM();
   }
 
