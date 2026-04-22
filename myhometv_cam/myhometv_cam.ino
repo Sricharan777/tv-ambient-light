@@ -721,50 +721,64 @@ void onDataRecv(const esp_now_recv_info_t* info, const uint8_t* data, int len) {
     return;
   }
 
-  // Settings command from Node B
-  if (data[0] == PKT_CMD && len >= 6) {
-    int32_t val;
-    memcpy(&val, data + 2, 4);
-    switch (data[1]) {
-      case CMD_EXPOSURE:
-        exposureVal = (int)val;
-        { sensor_t* s = esp_camera_sensor_get();
-          if (s) s->set_aec_value(s, exposureVal); }
-        break;
-      case CMD_SATURATION:
-        sliderSat    = (int)val;
-        saturationVal= sliderSat / 10.0f;
-        break;
-      case CMD_CONTRAST:
-        contrastVal = (int)val;
-        { sensor_t* s = esp_camera_sensor_get();
-          if (s) s->set_contrast(s, contrastVal - 2); }
-        break;
-      case CMD_BLACKCUT:
-        blackCut = (int)val;
-        break;
-      case CMD_ROTATION:
-        camRotation = constrain((int)val, 0, 3);
-        for (int i=0; i<NUM_LEDS; i++) { smoothR[i]=0; smoothG[i]=0; smoothB[i]=0; }
-        break;
-      case CMD_QUALITY:
-        ambiQuality = constrain((int)val, 0, 2);
-        for (int i=0; i<NUM_LEDS; i++) { smoothR[i]=0; smoothG[i]=0; smoothB[i]=0; }
-        applyQualityMode();
-        break;
-      case CMD_SMOOTHING:
-        // Node B sends sliderSmooth*5 as int; we decode as val/100
-        smoothingVal = val / 100.0f;
-        break;
-    }
-    // ROI needs 10-byte packet
-  } else if (data[0] == PKT_CMD && data[1] == CMD_ROI && len >= 10) {
+  // Settings command from Node B — minimum 6 bytes: [PKT_CMD][cmdId][val:4]
+  if (data[0] != PKT_CMD || len < 6) return;
+
+  // ROI is 10 bytes: [PKT_CMD][CMD_ROI][float_a:4][float_b:4][subIdx:1]
+  if (data[1] == CMD_ROI && len >= 10) {
     float a, b;
     memcpy(&a, data + 2, 4);
     memcpy(&b, data + 6, 4);
     uint8_t sub = data[9];
     if (sub == 0) { roi_x0 = a; roi_y0 = b; }
     else           { roi_x1 = a; roi_y1 = b; }
+    Serial.printf("[CAM] ROI sub%d: %.3f %.3f\n", sub, a, b);
+    return;
+  }
+
+  // All other commands are 6 bytes with a single int32 value
+  int32_t val;
+  memcpy(&val, data + 2, 4);
+  switch (data[1]) {
+    case CMD_EXPOSURE:
+      exposureVal = (int)val;
+      { sensor_t* s = esp_camera_sensor_get();
+        if (s) s->set_aec_value(s, exposureVal); }
+      Serial.printf("[CAM] Exposure -> %d\n", exposureVal);
+      break;
+    case CMD_SATURATION:
+      sliderSat     = (int)val;
+      saturationVal = sliderSat / 10.0f;
+      Serial.printf("[CAM] Saturation -> %d (%.1fx)\n", sliderSat, saturationVal);
+      break;
+    case CMD_CONTRAST:
+      contrastVal = (int)val;
+      { sensor_t* s = esp_camera_sensor_get();
+        if (s) s->set_contrast(s, contrastVal - 2); }
+      Serial.printf("[CAM] Contrast -> %d\n", contrastVal);
+      break;
+    case CMD_BLACKCUT:
+      blackCut = (int)val;
+      Serial.printf("[CAM] BlackCut -> %d\n", blackCut);
+      break;
+    case CMD_ROTATION:
+      camRotation = constrain((int)val, 0, 3);
+      for (int i=0; i<NUM_LEDS; i++) { smoothR[i]=0; smoothG[i]=0; smoothB[i]=0; }
+      Serial.printf("[CAM] Rotation -> %d\n", camRotation);
+      break;
+    case CMD_QUALITY:
+      ambiQuality = constrain((int)val, 0, 2);
+      for (int i=0; i<NUM_LEDS; i++) { smoothR[i]=0; smoothG[i]=0; smoothB[i]=0; }
+      applyQualityMode();
+      Serial.printf("[CAM] Quality -> %d\n", ambiQuality);
+      break;
+    case CMD_SMOOTHING:
+      smoothingVal = val / 100.0f;
+      Serial.printf("[CAM] Smoothing -> %.2f\n", smoothingVal);
+      break;
+    default:
+      Serial.printf("[CAM] Unknown CMD 0x%02X\n", data[1]);
+      break;
   }
 }
 
@@ -900,6 +914,9 @@ void setup() {
 // ================================================================
 //  LOOP
 // ================================================================
+unsigned long lastStatPrint = 0;
+uint32_t framesSent = 0;
+
 void loop() {
   if (inCaptivePortal) {
     portalServer.handleClient();
@@ -926,7 +943,18 @@ void loop() {
         delayMicroseconds(500);
         sendChunk(2, CHUNK2_START, CHUNK2_COUNT);
         frameCounter++;
+        framesSent++;
       }
+    }
+
+    // Print frame rate and first LED colour every 5 seconds for diagnostics
+    if (millis() - lastStatPrint > 5000) {
+      lastStatPrint = millis();
+      Serial.printf("[CAM] Frames sent: %u | LED0 RGB: %d,%d,%d | blackCut: %d\n",
+        framesSent,
+        rgbBuf[0], rgbBuf[1], rgbBuf[2],
+        blackCut);
+      framesSent = 0;
     }
   }
   delay(2);
